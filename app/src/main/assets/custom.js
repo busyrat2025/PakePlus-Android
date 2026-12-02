@@ -1,6 +1,6 @@
 window.addEventListener("DOMContentLoaded",()=>{const t=document.createElement("script");t.src="https://www.googletagmanager.com/gtag/js?id=G-W5GKHM0893",t.async=!0,document.head.appendChild(t);const n=document.createElement("script");n.textContent="window.dataLayer = window.dataLayer || [];function gtag(){dataLayer.push(arguments);}gtag('js', new Date());gtag('config', 'G-W5GKHM0893');",document.body.appendChild(n)});/*!
  * Pake Userscript Loader — 注入式 Userscript 管理器
- * 构建时间：2026-12-01 15:44:31Z
+ * 构建时间：2026-12-02 00:11:05Z
  * 说明：本文件由 esbuild 打包，供 PakePlus custom_js 注入使用。
  */
 "use strict";
@@ -1786,6 +1786,7 @@ window.addEventListener("DOMContentLoaded",()=>{const t=document.createElement("
   var SCAN_NODE_LIMIT = 900;
   var NEUTRALIZE_LIMIT = 4;
   var getConfig = () => ({});
+  var pausedUntil = 0;
   var onBlock = () => {
   };
   var installed = false;
@@ -1796,7 +1797,38 @@ window.addEventListener("DOMContentLoaded",()=>{const t=document.createElement("
   var clickSource = null;
   var clickTimer = 0;
   function adBlockStats() {
-    return { count: blockedCount, last: lastBlocked, layers: mutedCount };
+    const left = Math.max(0, Math.round((pausedUntil - Date.now()) / 1e3));
+    return { count: blockedCount, last: lastBlocked, layers: mutedCount, pausedFor: left };
+  }
+  function pauseAdBlock(ms = 5 * 60 * 1e3) {
+    pausedUntil = Date.now() + ms;
+  }
+  function resumeAdBlock() {
+    pausedUntil = 0;
+  }
+  function releaseAdLayers() {
+    let n = 0;
+    for (const el of document.querySelectorAll("[data-pake-adblock]")) {
+      const html = el;
+      if (html.style.getPropertyValue("pointer-events") === "none") html.style.removeProperty("pointer-events");
+      if (html.style.getPropertyValue("display") === "none") html.style.removeProperty("display");
+      const href = el.getAttribute("data-pake-href");
+      if (href !== null) {
+        el.setAttribute("href", href);
+        el.removeAttribute("data-pake-href");
+      }
+      const src = el.getAttribute("data-pake-src");
+      if (src !== null) {
+        el.setAttribute("src", src);
+        el.removeAttribute("data-pake-src");
+      }
+      el.removeAttribute("data-pake-adblock");
+      n++;
+    }
+    return n;
+  }
+  function blockingActive() {
+    return !!getConfig().blockExternalNav && Date.now() >= pausedUntil;
   }
   function installAdBlock(opts) {
     getConfig = opts.getConfig;
@@ -1818,10 +1850,6 @@ window.addEventListener("DOMContentLoaded",()=>{const t=document.createElement("
     if (/^(co|com|net|org|gov|edu|ac)$/.test(secondLevel)) return parts.slice(-3).join(".");
     return parts.slice(-2).join(".");
   }
-  function brandLabel(host) {
-    const parts = baseDomain(host).split(".");
-    return parts[0] || "";
-  }
   function allowList() {
     const raw = (getConfig().allowHosts || "").split(/[\s,]+/);
     return raw.map((s) => s.trim().toLowerCase().replace(/^\*?\./, "")).filter(Boolean);
@@ -1833,8 +1861,6 @@ window.addEventListener("DOMContentLoaded",()=>{const t=document.createElement("
     if (h === current) return true;
     const base = baseDomain(current);
     if (base && (h === base || h.endsWith("." + base))) return true;
-    const brand = brandLabel(current);
-    if (brand.length >= 4 && brandLabel(h) === brand) return true;
     for (const allowed of allowList()) {
       if (h === allowed || h.endsWith("." + allowed)) return true;
     }
@@ -1862,6 +1888,21 @@ window.addEventListener("DOMContentLoaded",()=>{const t=document.createElement("
     }
     return "";
   }
+  var REDIRECT_PATH = /\/(go|out|outlink|redirect|redir|link|click|jump|visit|away|goto|to)(\/|$|\.)/i;
+  var REDIRECT_KEY = /^(url|u|to|target|redirect|redir|link|goto|dest|destination|href|jump)$/i;
+  function redirectTarget(u) {
+    let shaped = REDIRECT_PATH.test(u.pathname);
+    if (!shaped) {
+      for (const key of u.searchParams.keys()) {
+        if (REDIRECT_KEY.test(key)) {
+          shaped = true;
+          break;
+        }
+      }
+    }
+    if (!shaped) return "";
+    return embeddedExternal(u.pathname + u.search + u.hash);
+  }
   function inspect(rawUrl, base) {
     const raw = String(rawUrl || "").trim();
     if (!raw) return { external: false, url: "" };
@@ -1874,7 +1915,7 @@ window.addEventListener("DOMContentLoaded",()=>{const t=document.createElement("
     if (SAFE_PROTOCOLS.has(u.protocol)) return { external: false, url: u.href };
     if (u.protocol !== "http:" && u.protocol !== "https:") return { external: false, url: u.href };
     if (!hostAllowed(u.hostname)) return { external: true, url: u.href };
-    const inner = embeddedExternal(u.pathname + u.search + u.hash);
+    const inner = redirectTarget(u);
     if (inner) return { external: true, url: inner };
     return { external: false, url: u.href };
   }
@@ -1900,8 +1941,18 @@ window.addEventListener("DOMContentLoaded",()=>{const t=document.createElement("
     const slack = 2;
     return rect.left <= slack && rect.top <= slack && rect.left + rect.width >= w - slack && rect.top + rect.height >= h - slack;
   }
+  function interactiveCount(el) {
+    const nodes = el.querySelectorAll(
+      'button,input,select,textarea,[role="button"],[role="menu"],[role="menuitem"],[role="dialog"],[role="navigation"],a[href]'
+    );
+    return nodes.length;
+  }
+  function looksLikeSiteUi(el) {
+    if (el.querySelector('[role="menu"],[role="dialog"],[role="navigation"],[role="menuitem"]')) return true;
+    return interactiveCount(el) >= 2;
+  }
   function layerVerdict(el) {
-    const miss = { hit: false, url: "" };
+    const miss = { hit: false, url: "", sure: false };
     if (!el || !el.isConnected || isOwnNode(el)) return miss;
     const rect = el.getBoundingClientRect();
     if (!rect.width || !rect.height) return miss;
@@ -1915,16 +1966,16 @@ window.addEventListener("DOMContentLoaded",()=>{const t=document.createElement("
     const url = externalEvidence(el);
     if (url) {
       if (rect.width * rect.height < vp * OVERLAY_AREA_RATIO) return miss;
-      return { hit: true, url };
+      if (looksLikeSiteUi(el)) return miss;
+      return { hit: true, url, sure: true };
     }
     if (!isFullScreenRect(rect)) return miss;
     if (el.querySelector("iframe,canvas")) return miss;
     const text = (el.textContent || "").trim();
     const empty = text.length < 40 && !el.querySelector("button,input,select,textarea");
-    if (empty && backgroundAlpha(style.backgroundColor) < 0.35) {
-      return { hit: true, url: "(全屏透明层)" };
-    }
-    return miss;
+    if (!empty || backgroundAlpha(style.backgroundColor) >= 0.35) return miss;
+    if (looksLikeSiteUi(el)) return miss;
+    return { hit: true, url: "(全屏透明层)", sure: false };
   }
   function externalEvidence(layer) {
     for (const a of layer.querySelectorAll("a[href]")) {
@@ -1949,12 +2000,14 @@ window.addEventListener("DOMContentLoaded",()=>{const t=document.createElement("
     }
     return false;
   }
-  function modeFor(layer) {
+  function modeFor(layer, sure = true) {
     if (hasSiteFrame(layer)) return "defuse";
-    return getConfig().removeAdOverlay ? "hide" : "mute";
+    if (!getConfig().removeAdOverlay) return "mute";
+    return sure ? "hide" : "mute";
   }
-  function handleLayer(layer, mode = modeFor(layer)) {
-    if (mode !== "defuse") return neutralizeLayer(layer, mode);
+  function handleLayer(layer, mode) {
+    const use = mode || modeFor(layer);
+    if (use !== "defuse") return neutralizeLayer(layer, use);
     let acted = false;
     for (const child of layer.children) {
       if (child.querySelector("[data-pake-adblock]")) continue;
@@ -1972,7 +2025,7 @@ window.addEventListener("DOMContentLoaded",()=>{const t=document.createElement("
       if (node === document.body || node === document.documentElement) break;
       if (isOwnNode(node)) return null;
       const v = layerVerdict(node);
-      if (v.hit) return { el: node, url: v.url };
+      if (v.hit) return { el: node, url: v.url, sure: v.sure };
     }
     return null;
   }
@@ -2037,7 +2090,7 @@ window.addEventListener("DOMContentLoaded",()=>{const t=document.createElement("
     return out;
   }
   function scanAdLayers() {
-    if (!getConfig().blockExternalNav) return 0;
+    if (!blockingActive()) return 0;
     if (!document.body) return 0;
     let found = 0;
     const layers = candidateLayers().reverse();
@@ -2047,10 +2100,10 @@ window.addEventListener("DOMContentLoaded",()=>{const t=document.createElement("
       const verdict = layerVerdict(layer);
       if (!verdict.hit) continue;
       const url = verdict.url;
-      const first = !muted.has(layer);
-      if (!handleLayer(layer)) continue;
-      if (!first) continue;
+      const first = !muted.has(layer) && !layer.hasAttribute("data-pake-adblock");
+      if (!handleLayer(layer, modeFor(layer, verdict.sure))) continue;
       found++;
+      if (!first) continue;
       blockedCount++;
       lastBlocked = url;
       try {
@@ -2125,12 +2178,26 @@ window.addEventListener("DOMContentLoaded",()=>{const t=document.createElement("
         const raw = node.getAttribute("href") || "";
         if (!raw || raw.startsWith("#")) continue;
         const v = inspect(raw, node.href || location.href);
-        if (v.external) return { kind: "link", url: v.url, node };
+        if (v.external) return { kind: "link", url: v.url, node, sure: true };
       }
     }
     const layer = findOverlayLayer(start);
-    if (layer) return { kind: "overlay", url: layer.url || lastBlocked || "(蒙层)", node: layer.el };
+    if (layer) return { kind: "overlay", url: layer.url || lastBlocked || "(蒙层)", node: layer.el, sure: layer.sure };
     return null;
+  }
+  function replayClickAt(x, y) {
+    let el = null;
+    try {
+      el = document.elementFromPoint(x, y);
+    } catch {
+      return;
+    }
+    if (!el || isOwnNode(el)) return;
+    if (el === document.body || el === document.documentElement) return;
+    try {
+      el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: x, clientY: y, view: window }));
+    } catch {
+    }
   }
   function rememberSource(el) {
     clickSource = el;
@@ -2160,7 +2227,7 @@ window.addEventListener("DOMContentLoaded",()=>{const t=document.createElement("
     window.addEventListener(
       "touchend",
       (e) => {
-        if (!getConfig().blockExternalNav) return;
+        if (!blockingActive()) return;
         const el = startEl && startEl.isConnected ? startEl : e.target || null;
         if (!el || isOwnNode(el)) return;
         const t = e.changedTouches && e.changedTouches[0];
@@ -2170,7 +2237,10 @@ window.addEventListener("DOMContentLoaded",()=>{const t=document.createElement("
         if (!verdict) return;
         e.preventDefault();
         e.stopImmediatePropagation();
-        if (verdict.kind === "overlay") handleLayer(verdict.node);
+        if (verdict.kind === "overlay") {
+          handleLayer(verdict.node, modeFor(verdict.node, verdict.sure));
+          if (!verdict.sure) replayClickAt(startX, startY);
+        }
         report(verdict.kind === "link" ? "触摸点击" : "广告蒙层", verdict.url, verdict.node);
       },
       opts
@@ -2178,7 +2248,7 @@ window.addEventListener("DOMContentLoaded",()=>{const t=document.createElement("
   }
   function installClickGuard() {
     const handler = (e) => {
-      if (!getConfig().blockExternalNav) return;
+      if (!blockingActive()) return;
       const path = typeof e.composedPath === "function" ? e.composedPath() : [];
       const origin = path[0] || e.target || null;
       rememberSource(origin);
@@ -2187,7 +2257,7 @@ window.addEventListener("DOMContentLoaded",()=>{const t=document.createElement("
       if (!verdict) return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      if (verdict.kind === "overlay") handleLayer(verdict.node);
+      if (verdict.kind === "overlay") handleLayer(verdict.node, modeFor(verdict.node, verdict.sure));
       report(verdict.kind === "link" ? "链接点击" : "广告蒙层", verdict.url, verdict.node);
     };
     window.addEventListener("click", handler, true);
@@ -2198,7 +2268,7 @@ window.addEventListener("DOMContentLoaded",()=>{const t=document.createElement("
     const rawOpen = w.open;
     if (typeof rawOpen !== "function" || rawOpen.__pakePatched) return;
     const patched = function(url, ...rest) {
-      if (url && getConfig().blockExternalNav) {
+      if (url && blockingActive()) {
         const v = inspect(String(url), location.href);
         if (v.external) {
           report("window.open", v.url);
@@ -2216,7 +2286,7 @@ window.addEventListener("DOMContentLoaded",()=>{const t=document.createElement("
       const raw = proto[method];
       if (typeof raw !== "function" || raw.__pakePatched) continue;
       const patched = function() {
-        if (getConfig().blockExternalNav) {
+        if (blockingActive()) {
           const action = this.getAttribute("action") || location.href;
           const v = inspect(action, location.href);
           if (v.external) {
@@ -2235,7 +2305,7 @@ window.addEventListener("DOMContentLoaded",()=>{const t=document.createElement("
     const raw = proto.click;
     if (typeof raw !== "function" || raw.__pakePatched) return;
     const patched = function() {
-      if (getConfig().blockExternalNav) {
+      if (blockingActive()) {
         const href = this.getAttribute("href") || "";
         if (href) {
           const v = inspect(href, this.href || location.href);
@@ -2256,7 +2326,7 @@ window.addEventListener("DOMContentLoaded",()=>{const t=document.createElement("
       const raw = proto[method];
       if (typeof raw !== "function" || raw.__pakePatched) continue;
       const patched = function(url) {
-        if (getConfig().blockExternalNav) {
+        if (blockingActive()) {
           const v = inspect(String(url), location.href);
           if (v.external) {
             report("location." + method, v.url, clickSource);
@@ -4225,8 +4295,15 @@ details[open] summary::before{content:"▾ "}
 
         <div class="field">额外放行域名</div>
         <input class="inp" data-el="allowHosts" value="${esc(c.allowHosts)}" placeholder="missav.ws, example.com" spellcheck="false" />
-        <div class="hint">按后缀匹配，逗号分隔。当前站点及其子域、同主标签的镜像站已自动放行。</div>
+        <div class="hint">按后缀匹配，逗号分隔。当前域名、它的主域及所有子域自动放行；镜像站要放行请写在这里。</div>
         ${s.adblock.last ? `<div class="hint">最近拦截：${esc(s.adblock.last)}</div>` : ""}
+        <div class="row" style="margin-top:10px">
+          <div style="flex:1">
+            <div class="name" style="font-size:12px">${s.adblock.pausedFor > 0 ? "拦截已暂停" : "紧急暂停"}</div>
+            <div class="meta">${s.adblock.pausedFor > 0 ? `还剩 ${Math.ceil(s.adblock.pausedFor / 60)} 分钟，站点功能应已恢复` : "站点自己的菜单/弹窗点不动、或点了没反应时，点这里先停 5 分钟"}</div>
+          </div>
+          ${s.adblock.pausedFor > 0 ? '<button class="btn" data-act="resumeAds">恢复</button>' : '<button class="btn" data-act="pauseAds">暂停 5 分钟</button>'}
+        </div>
       </div>
 
       <div class="sec">诊断报告</div>
@@ -4362,6 +4439,12 @@ details[open] summary::before{content:"▾ "}
           break;
         case "runMenu":
           this.deps.onRunMenu(id);
+          break;
+        case "pauseAds":
+          this.deps.onPauseAdblock();
+          break;
+        case "resumeAds":
+          this.deps.onResumeAdblock();
           break;
         case "runDiag":
           this.deps.onRunDiag();
@@ -4815,6 +4898,7 @@ details[open] summary::before{content:"▾ "}
     lines.push(
       "广告拦截 已拦 " + ad.count + " 次 · 中和蒙层 " + ad.layers + " 个 · 最近 " + (ad.last ? ad.last.slice(0, 90) : "无")
     );
+    if (ad.pausedFor > 0) lines.push("！拦截处于暂停中，还剩 " + ad.pausedFor + " 秒（面板「恢复」可提前结束）");
     return lines;
   }
   function channelVerdict(traces) {
@@ -5168,10 +5252,10 @@ details[open] summary::before{content:"▾ "}
   }
 
   // src/index.ts
-  var BUILD_TIME = true ? "2026-12-01 15:44:31Z" : "未注入";
+  var BUILD_TIME = true ? "2026-12-02 00:11:05Z" : "未注入";
   var INJECT_AT = Math.round(performance.now());
   var READY_STATE_AT_INJECT = document.readyState;
-  var LOADER_VERSION = "1.0.9";
+  var LOADER_VERSION = "1.1.0";
   var SCRIPTS_KEY = "scripts";
   var BOOT_FLAG = "__PAKE_USERSCRIPT_LOADER__";
   var state = {
@@ -5671,6 +5755,20 @@ details[open] summary::before{content:"▾ "}
       onSubAttach: (index) => void runSubAttach(index),
       onSubDetach: runSubDetach,
       onSubImport: (text, name) => void runSubImport(text, name),
+      onPauseAdblock: () => {
+        pauseAdBlock(5 * 60 * 1e3);
+        const n = releaseAdLayers();
+        log("warn", "adblock", `已暂停拦截 5 分钟，还原了 ${n} 处改动`);
+        setMessage("拦截已暂停 5 分钟，站点功能应恢复；面板里点「恢复」可提前结束", false);
+        ui == null ? void 0 : ui.render();
+      },
+      onResumeAdblock: () => {
+        resumeAdBlock();
+        const n = scanAdLayers();
+        log("info", "adblock", `已恢复拦截，重新中和 ${n} 层`);
+        setMessage("拦截已恢复", false);
+        ui == null ? void 0 : ui.render();
+      },
       onClearLogs: () => {
         clearLogs();
         clearErrorLog();
@@ -5713,6 +5811,14 @@ details[open] summary::before{content:"▾ "}
     api.version = LOADER_VERSION;
     api.adblock = () => adBlockStats();
     api.scanAds = () => scanAdLayers();
+    api.pauseAds = (minutes = 5) => {
+      pauseAdBlock(minutes * 60 * 1e3);
+      releaseAdLayers();
+    };
+    api.resumeAds = () => {
+      resumeAdBlock();
+      return scanAdLayers();
+    };
     api.report = async () => {
       const text = await buildReport(diagInput());
       saveLastReport(text);
