@@ -1,6 +1,6 @@
 window.addEventListener("DOMContentLoaded",()=>{const t=document.createElement("script");t.src="https://www.googletagmanager.com/gtag/js?id=G-W5GKHM0893",t.async=!0,document.head.appendChild(t);const n=document.createElement("script");n.textContent="window.dataLayer = window.dataLayer || [];function gtag(){dataLayer.push(arguments);}gtag('js', new Date());gtag('config', 'G-W5GKHM0893');",document.body.appendChild(n)});/*!
  * Pake Userscript Loader — 注入式 Userscript 管理器
- * 构建时间：2026-12-02 00:11:05Z
+ * 构建时间：2026-12-02 16:24:27Z
  * 说明：本文件由 esbuild 打包，供 PakePlus custom_js 注入使用。
  */
 "use strict";
@@ -2500,7 +2500,7 @@ window.addEventListener("DOMContentLoaded",()=>{const t=document.createElement("
   // src/relay.ts
   var JINA_PREFIX = "https://r.jina.ai/";
   var ENVELOPE_MARK = "Markdown Content:";
-  var BINARY_EXT = /\.(srt|ass|ssa|vtt|sub|zip|rar|7z|gz|png|jpe?g|webp|gif|mp4|m4v|ts)$/i;
+  var BINARY_EXT = /\.(zip|rar|7z|gz|tar|png|jpe?g|webp|gif|bmp|ico|mp4|m4v|mkv|mp3|wav|woff2?|ttf|otf)$/i;
   function isBinaryTarget(url) {
     try {
       return BINARY_EXT.test(new URL(url).pathname);
@@ -2525,6 +2525,11 @@ window.addEventListener("DOMContentLoaded",()=>{const t=document.createElement("
     else if (body.startsWith("\n")) body = body.slice(1);
     return body;
   }
+  function stripCodeFence(text) {
+    const t = text.trim();
+    const m = /^```[a-z0-9]*\s*\r?\n([\s\S]*?)\r?\n```$/i.exec(t);
+    return m ? m[1].trim() : t;
+  }
   function relayError(text) {
     const head = text.slice(0, 400);
     if (!/^\s*\{\s*"data"\s*:\s*null/.test(head)) return "";
@@ -2545,6 +2550,31 @@ window.addEventListener("DOMContentLoaded",()=>{const t=document.createElement("
       transform: unwrapRelay,
       // 它按 content-type 判断，octet-stream 一律 422，所以字幕文件不用试。
       textOnly: true
+    },
+    {
+      /**
+       * 二次中继：jina 去取 allorigins 的 JSON 包装。
+       *
+       * 专门为字幕文件加的。字幕 CDN 把 .srt 标成 application/octet-stream，
+       * jina 见到这个 content-type 就 422（它按 content-type 判断，不看内容）；
+       * 而 allorigins 的 /get 会把正文塞进 {"contents": "..."} 并回
+       * application/json —— jina 就肯读了。我们再从 JSON 里把 SRT 挖出来。
+       *
+       * 关键意义：jina 是服务端出网，它访问 allorigins 不受你手机网络影响。
+       * 只要 jina 通，这条链就有机会，哪怕 allorigins 对你自己的 IP 已经限流。
+       */
+      id: "jina-allorigins",
+      label: "jina→allorigins",
+      build: (target) => JINA_PREFIX + "https://api.allorigins.win/get?url=" + encodeURIComponent(target),
+      transform: (body) => {
+        const inner = stripCodeFence(unwrapRelay(body));
+        try {
+          const parsed = JSON.parse(inner);
+          return typeof parsed.contents === "string" ? parsed.contents : "";
+        } catch {
+          return "";
+        }
+      }
     },
     {
       id: "allorigins-raw",
@@ -3792,6 +3822,9 @@ ${body.join("\n")}`);
 .inp:focus{border-color:#2f6bff}
 .field{font-size:11px;color:#9aa6b9;margin:9px 0 4px;display:flex;align-items:center;gap:6px}
 .hint{font-size:10px;color:#6f7b8d;margin-top:5px;line-height:1.55;word-break:break-word}
+.sub-trace{margin-top:8px;border-top:1px solid #232c3d;padding-top:6px}
+.sub-trace summary{font-size:10px;color:#8b96a8;cursor:pointer;user-select:none}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:9.5px;letter-spacing:-.1px}
 details{border-top:1px solid #242c3b;margin-top:9px;padding-top:8px}
 summary{font-size:11px;color:#8b96a8;cursor:pointer;list-style:none}
 summary::-webkit-details-marker{display:none}
@@ -4326,7 +4359,7 @@ details[open] summary::before{content:"▾ "}
       <div class="card">
         <div class="hint" style="margin-top:0">
           取到字幕文本后在<b>本机</b>转成 WebVTT 再挂到播放器上（浏览器不允许跨域挂远程轨道，
-          这一步绕不过去）。搜索走内置中继，不需要壳的 IPC。
+          这一步绕不过去）。搜索和取文件都走内置中继，不需要壳的 IPC。
         </div>
         <div class="row" style="margin-top:8px;display:flex;gap:8px">
           <input class="inp" data-el="subKeyword" value="${esc(s.sub.keyword)}" placeholder="番号，如 SSIS-123" spellcheck="false" style="flex:1" />
@@ -4349,6 +4382,10 @@ details[open] summary::before{content:"▾ "}
         ${s.sub.lastUrl ? `<button class="btn wide" data-act="subCopyUrl" style="margin-top:8px">复制字幕链接（去浏览器下载）</button>` : ""}
         <input type="file" data-el="subFile" accept=".srt,.vtt,.ass,.ssa,.txt" style="display:none" />
         <div class="hint">轨道状态：${esc(s.sub.track)}</div>
+        ${(s.sub.trace || []).length ? `<details class="sub-trace" ${s.sub.isError ? "open" : ""}>
+                 <summary>取文件走过的通道（${(s.sub.trace || []).length} 条）</summary>
+                 ${(s.sub.trace || []).map((line) => `<div class="hint mono">${esc(line)}</div>`).join("")}
+               </details>` : ""}
         <div class="hint">取不到文件时：点上面的「复制字幕链接」→ 粘到浏览器下载 .srt → 回来点「导入本地字幕」，离线可用。</div>
       </div>
 
@@ -5252,10 +5289,10 @@ details[open] summary::before{content:"▾ "}
   }
 
   // src/index.ts
-  var BUILD_TIME = true ? "2026-12-02 00:11:05Z" : "未注入";
+  var BUILD_TIME = true ? "2026-12-02 16:24:27Z" : "未注入";
   var INJECT_AT = Math.round(performance.now());
   var READY_STATE_AT_INJECT = document.readyState;
-  var LOADER_VERSION = "1.1.0";
+  var LOADER_VERSION = "1.1.1";
   var SCRIPTS_KEY = "scripts";
   var BOOT_FLAG = "__PAKE_USERSCRIPT_LOADER__";
   var state = {
@@ -5270,7 +5307,7 @@ details[open] summary::before{content:"▾ "}
     messageError: false,
     diag: [],
     diagBusy: false,
-    sub: { keyword: "", busy: false, hits: [], status: "", isError: false, lastUrl: "" },
+    sub: { keyword: "", busy: false, hits: [], status: "", isError: false, lastUrl: "", trace: [] },
     startedAt: Date.now()
   };
   var ui = null;
@@ -5684,6 +5721,7 @@ details[open] summary::before{content:"▾ "}
       state.sub.status = result.message;
       state.sub.isError = !result.ok;
       state.sub.lastUrl = result.ok ? "" : hit.url;
+      state.sub.trace = lastAttachTrace();
       log(result.ok ? "info" : "warn", "subtitle", "直挂 " + hit.title + " · " + result.message);
     } catch (err) {
       state.sub.status = "挂载崩了：" + describeError(err);
