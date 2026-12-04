@@ -1,6 +1,6 @@
 window.addEventListener("DOMContentLoaded",()=>{const t=document.createElement("script");t.src="https://www.googletagmanager.com/gtag/js?id=G-W5GKHM0893",t.async=!0,document.head.appendChild(t);const n=document.createElement("script");n.textContent="window.dataLayer = window.dataLayer || [];function gtag(){dataLayer.push(arguments);}gtag('js', new Date());gtag('config', 'G-W5GKHM0893');",document.body.appendChild(n)});/*!
  * Pake Userscript Loader — 注入式 Userscript 管理器
- * 构建时间：2026-12-02 16:24:27Z
+ * 构建时间：2026-12-04 16:04:41Z
  * 说明：本文件由 esbuild 打包，供 PakePlus custom_js 注入使用。
  */
 "use strict";
@@ -2497,6 +2497,113 @@ window.addEventListener("DOMContentLoaded",()=>{const t=document.createElement("
     return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
   }
 
+  // src/subtitle-format.ts
+  function decodeBytes(bytes) {
+    const bom = bytes.length >= 3 && bytes[0] === 239 && bytes[1] === 187 && bytes[2] === 191 ? 3 : 0;
+    const body = bom ? bytes.subarray(bom) : bytes;
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(body);
+    } catch {
+      try {
+        return new TextDecoder("gbk").decode(body);
+      } catch {
+        return new TextDecoder("utf-8").decode(body);
+      }
+    }
+  }
+  var TIMING = /^(\d{1,3}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d{1,3}):(\d{2}):(\d{2})[,.](\d{1,3})/;
+  function isTimingLine(line) {
+    return TIMING.test(line.trim());
+  }
+  function looksLikeSubtitle(text) {
+    if (!text) return false;
+    const head = text.slice(0, 4e3);
+    if (/^\uFEFF?\s*WEBVTT/.test(head)) return true;
+    if (/^\s*\d{1,3}:\d{2}:\d{2}[,.]\d{1,3}\s*-->\s*\d{1,3}:\d{2}:\d{2}/m.test(head)) return true;
+    if (/^\s*\d{1,2}:\d{2}[,.]\d{1,3}\s*-->\s*\d{1,2}:\d{2}[,.]\d{1,3}/m.test(head)) return true;
+    return false;
+  }
+  function pad(n, width) {
+    const s = String(Math.max(0, Math.floor(n)));
+    return s.length >= width ? s : "0".repeat(width - s.length) + s;
+  }
+  function stamp(m, at) {
+    const h = Number(m[at]);
+    const mi = Number(m[at + 1]);
+    const s = Number(m[at + 2]);
+    const ms = Number(m[at + 3].padEnd(3, "0"));
+    return `${pad(h, 2)}:${pad(mi, 2)}:${pad(s, 2)}.${pad(ms, 3)}`;
+  }
+  function cleanInline(line) {
+    let out = line;
+    out = out.replace(/\{[^}]*\}/g, "");
+    out = out.replace(/<\s*br\s*\/?\s*>/gi, "\n");
+    out = out.replace(/<\/?\s*(font|span|div|p|ruby|rt|rp)\b[^>]*>/gi, "");
+    out = out.replace(/<\/?\s*(?!(?:i|b|u)\b)[a-z][^>]*>/gi, "");
+    out = out.replace(/-->/g, "→");
+    out = out.replace(/^NOTE\b/, "NOTE ");
+    return out.replace(/\s+$/g, "");
+  }
+  function toVtt(input) {
+    if (!input || !input.trim()) throw new Error("字幕内容是空的");
+    let text = input.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+    if (/^\s*WEBVTT/.test(text)) {
+      text = text.replace(/^\s*WEBVTT[^\n]*\n/, "WEBVTT\n");
+      const cues = countCues(text);
+      if (!cues) throw new Error("这份 VTT 里没有可用的时间轴");
+      return { vtt: text, cues };
+    }
+    const lines = text.split("\n");
+    const blocks = [];
+    let i = 0;
+    while (i < lines.length) {
+      const raw = lines[i];
+      const line = raw.trim();
+      if (!line) {
+        i += 1;
+        continue;
+      }
+      if (/^\d{1,6}$/.test(line) && i + 1 < lines.length && isTimingLine(lines[i + 1])) {
+        i += 1;
+        continue;
+      }
+      const m = TIMING.exec(line) || lines[i].trim().match(TIMING);
+      if (!m) {
+        i += 1;
+        continue;
+      }
+      i += 1;
+      const body = [];
+      while (i < lines.length && lines[i].trim()) {
+        const cleaned = cleanInline(lines[i]);
+        if (cleaned) body.push(cleaned);
+        i += 1;
+      }
+      if (!body.length) continue;
+      blocks.push(`${stamp(m, 1)} --> ${stamp(m, 5)}
+${body.join("\n")}`);
+    }
+    if (!blocks.length) {
+      throw new Error("解析不出时间轴（既不是 SRT 也不是 VTT）");
+    }
+    return { vtt: "WEBVTT\n\n" + blocks.join("\n\n") + "\n", cues: blocks.length };
+  }
+  function countCues(vtt) {
+    const m = vtt.match(/^\d{1,3}:\d{2}:\d{2}\.\d{3}\s*-->/gm);
+    return m ? m.length : 0;
+  }
+  function summarize(vtt, cues) {
+    const all = vtt.match(/(\d{1,3}):(\d{2}):(\d{2})\.(\d{3})\s*-->/g);
+    if (!all || !all.length) return cues + " 条";
+    const last = all[all.length - 1];
+    const m = /(\d{1,3}):(\d{2}):(\d{2})/.exec(last) || /(\d{1,3}):(\d{2}):(\d{2})/.exec(all[0]);
+    if (!m) return cues + " 条";
+    const sec = Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
+    const mm = Math.floor(sec / 60);
+    const ss = sec % 60;
+    return `${mm}:${String(ss).padStart(2, "0")} / ${cues} 条`;
+  }
+
   // src/relay.ts
   var JINA_PREFIX = "https://r.jina.ai/";
   var ENVELOPE_MARK = "Markdown Content:";
@@ -2648,99 +2755,175 @@ window.addEventListener("DOMContentLoaded",()=>{const t=document.createElement("
       }
     });
   }
+  async function probeRelays(target, userProxy, timeoutMs = 1e4) {
+    const binary = isBinaryTarget(target);
+    const jobs = [];
+    if (userProxy) {
+      const url = userProxy.includes("{url}") ? userProxy.replace(/\{url\}/g, encodeURIComponent(target)) : userProxy + target;
+      jobs.push({ id: "user", label: "你配的中继", url });
+    }
+    for (const candidate of RELAYS) {
+      if (candidate.textOnly && binary) continue;
+      jobs.push({ id: candidate.id, label: candidate.label, url: candidate.build(target), headers: candidate.headers });
+    }
+    return Promise.all(
+      jobs.map(async (job) => {
+        const startedAt = performance.now();
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+          const res = await fetch(job.url, {
+            method: "GET",
+            headers: job.headers,
+            credentials: "omit",
+            signal: controller.signal
+          });
+          const text = await res.text();
+          const ms = Math.round(performance.now() - startedAt);
+          if (!res.ok) return { id: job.id, label: job.label, ok: false, detail: "HTTP " + res.status, ms };
+          const ct = (res.headers.get("content-type") || "").split(";")[0].trim();
+          const usable = binary ? text.length > 0 : looksLikeSubtitle(text);
+          const base = "HTTP " + res.status + " · " + text.length + "B" + (ct ? " · " + ct : "");
+          return {
+            id: job.id,
+            label: job.label,
+            ok: usable,
+            detail: usable ? base : base + " · 内容不像字幕",
+            ms
+          };
+        } catch (err) {
+          const ms = Math.round(performance.now() - startedAt);
+          const msg = err instanceof Error ? err.message : String(err);
+          return {
+            id: job.id,
+            label: job.label,
+            ok: false,
+            detail: msg.includes("aborted") ? "超时" : msg.slice(0, 60),
+            ms
+          };
+        } finally {
+          clearTimeout(timer);
+        }
+      })
+    );
+  }
 
-  // src/subtitle-format.ts
-  var TIMING = /^(\d{1,3}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d{1,3}):(\d{2}):(\d{2})[,.](\d{1,3})/;
-  function isTimingLine(line) {
-    return TIMING.test(line.trim());
+  // src/ipc.ts
+  function ipcInvoke() {
+    const w = window;
+    const internals = w.__TAURI_INTERNALS__;
+    if (internals && typeof internals.invoke === "function") return internals.invoke.bind(internals);
+    const core = w.__TAURI__ && w.__TAURI__.core;
+    if (core && typeof core.invoke === "function") return core.invoke.bind(core);
+    return null;
   }
-  function looksLikeSubtitle(text) {
-    if (!text) return false;
-    const head = text.slice(0, 4e3);
-    if (/^\uFEFF?\s*WEBVTT/.test(head)) return true;
-    if (/^\s*\d{1,3}:\d{2}:\d{2}[,.]\d{1,3}\s*-->\s*\d{1,3}:\d{2}:\d{2}/m.test(head)) return true;
-    if (/^\s*\d{1,2}:\d{2}[,.]\d{1,3}\s*-->\s*\d{1,2}:\d{2}[,.]\d{1,3}/m.test(head)) return true;
-    return false;
-  }
-  function pad(n, width) {
-    const s = String(Math.max(0, Math.floor(n)));
-    return s.length >= width ? s : "0".repeat(width - s.length) + s;
-  }
-  function stamp(m, at) {
-    const h = Number(m[at]);
-    const mi = Number(m[at + 1]);
-    const s = Number(m[at + 2]);
-    const ms = Number(m[at + 3].padEnd(3, "0"));
-    return `${pad(h, 2)}:${pad(mi, 2)}:${pad(s, 2)}.${pad(ms, 3)}`;
-  }
-  function cleanInline(line) {
-    let out = line;
-    out = out.replace(/\{[^}]*\}/g, "");
-    out = out.replace(/<\s*br\s*\/?\s*>/gi, "\n");
-    out = out.replace(/<\/?\s*(font|span|div|p|ruby|rt|rp)\b[^>]*>/gi, "");
-    out = out.replace(/<\/?\s*(?!(?:i|b|u)\b)[a-z][^>]*>/gi, "");
-    out = out.replace(/-->/g, "→");
-    out = out.replace(/^NOTE\b/, "NOTE ");
-    return out.replace(/\s+$/g, "");
-  }
-  function toVtt(input) {
-    if (!input || !input.trim()) throw new Error("字幕内容是空的");
-    let text = input.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
-    if (/^\s*WEBVTT/.test(text)) {
-      text = text.replace(/^\s*WEBVTT[^\n]*\n/, "WEBVTT\n");
-      const cues = countCues(text);
-      if (!cues) throw new Error("这份 VTT 里没有可用的时间轴");
-      return { vtt: text, cues };
+  function shortError(err) {
+    if (err instanceof Error) return (err.name || "Error") + ": " + err.message;
+    if (typeof err === "string") return err;
+    try {
+      return JSON.stringify(err);
+    } catch {
+      return String(err);
     }
-    const lines = text.split("\n");
-    const blocks = [];
-    let i = 0;
-    while (i < lines.length) {
-      const raw = lines[i];
-      const line = raw.trim();
-      if (!line) {
-        i += 1;
-        continue;
-      }
-      if (/^\d{1,6}$/.test(line) && i + 1 < lines.length && isTimingLine(lines[i + 1])) {
-        i += 1;
-        continue;
-      }
-      const m = TIMING.exec(line) || lines[i].trim().match(TIMING);
-      if (!m) {
-        i += 1;
-        continue;
-      }
-      i += 1;
-      const body = [];
-      while (i < lines.length && lines[i].trim()) {
-        const cleaned = cleanInline(lines[i]);
-        if (cleaned) body.push(cleaned);
-        i += 1;
-      }
-      if (!body.length) continue;
-      blocks.push(`${stamp(m, 1)} --> ${stamp(m, 5)}
-${body.join("\n")}`);
-    }
-    if (!blocks.length) {
-      throw new Error("解析不出时间轴（既不是 SRT 也不是 VTT）");
-    }
-    return { vtt: "WEBVTT\n\n" + blocks.join("\n\n") + "\n", cues: blocks.length };
   }
-  function countCues(vtt) {
-    const m = vtt.match(/^\d{1,3}:\d{2}:\d{2}\.\d{3}\s*-->/gm);
-    return m ? m.length : 0;
+
+  // src/native-download.ts
+  var probe = "unknown";
+  function nativeDownloadReady() {
+    return probe !== "missing" && !!ipcInvoke();
   }
-  function summarize(vtt, cues) {
-    const all = vtt.match(/(\d{1,3}):(\d{2}):(\d{2})\.(\d{3})\s*-->/g);
-    if (!all || !all.length) return cues + " 条";
-    const last = all[all.length - 1];
-    const m = /(\d{1,3}):(\d{2}):(\d{2})/.exec(last) || /(\d{1,3}):(\d{2}):(\d{2})/.exec(all[0]);
-    if (!m) return cues + " 条";
-    const sec = Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
-    const mm = Math.floor(sec / 60);
-    const ss = sec % 60;
-    return `${mm}:${String(ss).padStart(2, "0")} / ${cues} 条`;
+  async function downloadSubtitles(url, options = {}) {
+    const call = ipcInvoke();
+    if (!call) {
+      probe = "missing";
+      return { ok: false, text: "", path: "", detail: "壳没注入 IPC（__TAURI_INTERNALS__ 不存在）" };
+    }
+    const dir = await resolveDownloadDir(call);
+    const name = fileNameOf(url);
+    const savePath = dir ? dir + "/" + name : "";
+    try {
+      await call("download_file", { url, savePath, fileId: name });
+      probe = "ok";
+    } catch (err) {
+      const msg = shortError(err);
+      if (/not found|not allowed|unknown command|invalid args/i.test(msg)) probe = "missing";
+      return { ok: false, text: "", path: "", detail: "download_file→" + msg.slice(0, 120) };
+    }
+    const target = savePath || (dir ? dir + "/" + urlFileName(url) : "");
+    if (!target) {
+      return { ok: true, text: "", path: "", detail: "已下载，但取不到落盘路径（path 插件不可用）" };
+    }
+    const read = await readBack(call, target);
+    if (!options.keep) await removeQuietly(call, target);
+    if (!read.ok) {
+      return { ok: false, text: "", path: target, detail: "已落盘但读不回：" + read.detail };
+    }
+    return { ok: true, text: read.text, path: target, detail: read.detail };
+  }
+  async function resolveDownloadDir(call) {
+    for (const directory of ["download", "Download"]) {
+      try {
+        const dir = await call("plugin:path|resolve_directory", { directory });
+        if (typeof dir === "string" && dir.trim()) return dir.trim().replace(/[\\/]+$/, "");
+      } catch {
+      }
+    }
+    return "";
+  }
+  function urlFileName(url) {
+    try {
+      const last = new URL(url).pathname.split("/").filter(Boolean).pop() || "";
+      return decodeURIComponent(last) || "subtitle.srt";
+    } catch {
+      return "subtitle.srt";
+    }
+  }
+  function fileNameOf(url) {
+    const base = urlFileName(url).replace(/[^\w.\-\u4e00-\u9fa5]/g, "_").slice(-48) || "subtitle.srt";
+    const withExt = /\.(srt|vtt|ass|ssa|txt)$/i.test(base) ? base : base + ".srt";
+    return "pake-sub-" + Date.now().toString(36) + "-" + withExt;
+  }
+  function toBytes(value) {
+    if (!value) return null;
+    if (value instanceof ArrayBuffer) return new Uint8Array(value);
+    if (ArrayBuffer.isView(value)) {
+      const v = value;
+      return new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+    }
+    if (Array.isArray(value)) return Uint8Array.from(value);
+    return null;
+  }
+  async function readBack(call, path) {
+    const errors2 = [];
+    try {
+      const raw = await call("plugin:fs|read_file", { path, options: {} });
+      const bytes = toBytes(raw);
+      if (bytes && bytes.length) {
+        return { ok: true, text: decodeBytes(bytes), detail: bytes.length + "B" };
+      }
+      errors2.push("read_file→空内容");
+    } catch (err) {
+      errors2.push("read_file→" + shortError(err).slice(0, 80));
+    }
+    try {
+      const text = await call("plugin:fs|read_text_file", { path, options: {} });
+      if (typeof text === "string" && text.trim()) {
+        return { ok: true, text, detail: text.length + " 字符" };
+      }
+      errors2.push("read_text_file→空内容");
+    } catch (err) {
+      errors2.push("read_text_file→" + shortError(err).slice(0, 80));
+    }
+    return { ok: false, text: "", detail: errors2.join("；") };
+  }
+  async function removeQuietly(call, path) {
+    for (const cmd of ["plugin:fs|remove", "plugin:fs|remove_file"]) {
+      try {
+        await call(cmd, { path });
+        return;
+      } catch {
+      }
+    }
   }
 
   // src/gm-api.ts
@@ -2820,15 +3003,7 @@ ${body.join("\n")}`);
       return { channel: "IPC存活", ok: false, detail: shortError(err).slice(0, 180), ms: Math.round(performance.now() - t0) };
     }
   }
-  function ipcInvoke() {
-    const w = window;
-    const internals = w.__TAURI_INTERNALS__;
-    if (internals && typeof internals.invoke === "function") return internals.invoke.bind(internals);
-    const core = w.__TAURI__ && w.__TAURI__.core;
-    if (core && typeof core.invoke === "function") return core.invoke.bind(core);
-    return null;
-  }
-  function toBytes(value) {
+  function toBytes2(value) {
     if (!value) return null;
     if (value instanceof ArrayBuffer) return new Uint8Array(value);
     if (ArrayBuffer.isView(value)) {
@@ -2881,14 +3056,14 @@ ${body.join("\n")}`);
     if (res.rid !== void 0 && res.rid !== null) {
       for (const cmd of ["plugin:http|fetch_read_body", "plugin:http|request_read_body"]) {
         try {
-          body = toBytes(await invoke(cmd, { rid: res.rid }));
+          body = toBytes2(await invoke(cmd, { rid: res.rid }));
         } catch (err) {
           errors2.push(cmd.split("|")[1] + "→" + shortError(err));
         }
         if (body) break;
       }
     } else {
-      body = toBytes(res.data) || toBytes(res.body);
+      body = toBytes2(res.data) || toBytes2(res.body);
     }
     if (!body && errors2.length) {
       console.warn("[PakeLoader] IPC 返回体读取失败：" + errors2.join("；"));
@@ -2898,15 +3073,6 @@ ${body.join("\n")}`);
       statusText: res.statusText || "",
       headers: res.headers && typeof res.headers === "object" ? res.headers : {}
     });
-  }
-  function shortError(err) {
-    if (err instanceof Error) return (err.name || "Error") + ": " + err.message;
-    if (typeof err === "string") return err;
-    try {
-      return JSON.stringify(err);
-    } catch {
-      return String(err);
-    }
   }
   async function probeOnce(fn) {
     const startedAt = performance.now();
@@ -2982,6 +3148,18 @@ ${body.join("\n")}`);
         out.push({ channel: "5 内置中继", ok: false, detail: shortError(err).slice(0, 140), ms: Math.round(performance.now() - t0) });
       }
     }
+    if (nativeDownloadReady()) {
+      const startedAt = performance.now();
+      const dl = await downloadSubtitles(url);
+      out.push({
+        channel: "6 壳下载",
+        ok: dl.ok && !!dl.text.trim(),
+        detail: (dl.ok ? dl.detail : dl.detail).slice(0, 140),
+        ms: Math.round(performance.now() - startedAt)
+      });
+    } else {
+      out.push({ channel: "6 壳下载", ok: false, detail: ipcInvoke() ? "download_file 不可用" : "无 IPC" });
+    }
     return out;
   }
   async function fetchTextAnyChannel(url, proxy) {
@@ -3036,6 +3214,24 @@ ${body.join("\n")}`);
     const info = nativeChannelInfo();
     const init = { method: "GET", credentials: "omit" };
     const trace = [];
+    if (nativeDownloadReady()) {
+      const startedAt2 = performance.now();
+      const dl = await downloadSubtitles(url);
+      const ms = Math.round(performance.now() - startedAt2);
+      if (dl.ok && looksLikeSubtitle(dl.text)) {
+        trace.push({ channel: "壳下载", ok: true, detail: dl.detail, ms });
+        lastSubtitleTrace = trace;
+        return { ok: true, text: dl.text, channel: "壳下载", error: "" };
+      }
+      trace.push({
+        channel: "壳下载",
+        ok: false,
+        detail: (dl.ok ? "内容不是字幕 · " : "") + dl.detail,
+        ms
+      });
+    } else if (ipcInvoke()) {
+      trace.push({ channel: "壳下载", ok: false, detail: "download_file 不可用（命令没注册或被 ACL 拒）" });
+    }
     const attempts = [];
     if (info.globalTauri) attempts.push(["原生JS", () => window.__TAURI__.http.fetch(url, init)]);
     if (info.ipc) attempts.push(["IPC", () => ipcFetch(url, init)]);
@@ -3864,18 +4060,7 @@ details[open] summary::before{content:"▾ "}
     );
   }
   function decodeText(buf) {
-    const bytes = new Uint8Array(buf);
-    const bom = bytes.length >= 3 && bytes[0] === 239 && bytes[1] === 187 && bytes[2] === 191 ? 3 : 0;
-    const body = bom ? bytes.subarray(bom) : bytes;
-    try {
-      return new TextDecoder("utf-8", { fatal: true }).decode(body);
-    } catch {
-      try {
-        return new TextDecoder("gbk").decode(body);
-      } catch {
-        return new TextDecoder("utf-8").decode(body);
-      }
-    }
+    return decodeBytes(new Uint8Array(buf));
   }
   function timeText(ts) {
     if (!ts) return "从未";
@@ -4359,7 +4544,8 @@ details[open] summary::before{content:"▾ "}
       <div class="card">
         <div class="hint" style="margin-top:0">
           取到字幕文本后在<b>本机</b>转成 WebVTT 再挂到播放器上（浏览器不允许跨域挂远程轨道，
-          这一步绕不过去）。搜索和取文件都走内置中继，不需要壳的 IPC。
+          这一步绕不过去）。取文件优先走<b>壳的原生下载</b>：请求由 Rust 侧发出，不受 CORS 限制，
+          也不需要任何中继；这条不通才退到中继。
         </div>
         <div class="row" style="margin-top:8px;display:flex;gap:8px">
           <input class="inp" data-el="subKeyword" value="${esc(s.sub.keyword)}" placeholder="番号，如 SSIS-123" spellcheck="false" style="flex:1" />
@@ -4378,15 +4564,20 @@ details[open] summary::before{content:"▾ "}
         </div>
         <div class="row" style="margin-top:8px;display:flex;gap:8px">
           <button class="btn" data-act="subImport" style="flex:1">导入本地字幕</button>
+          <button class="btn" data-act="subTest" style="flex:1" ${s.sub.busy ? "disabled" : ""}>中继自检</button>
         </div>
-        ${s.sub.lastUrl ? `<button class="btn wide" data-act="subCopyUrl" style="margin-top:8px">复制字幕链接（去浏览器下载）</button>` : ""}
+        ${s.sub.lastUrl ? `<div class="row" style="margin-top:8px;display:flex;gap:8px">
+               <button class="btn primary" data-act="subNative" style="flex:1" ${s.sub.busy || s.sub.nativeReady === false ? "disabled" : ""}>应用内下载并挂载</button>
+               <button class="btn" data-act="subCopyUrl" style="flex:1">复制链接</button>
+             </div>` : ""}
+        ${s.sub.nativeReady === false ? '<div class="hint">这个壳没开 download_file，应用内下载不可用，只能用「复制链接」。</div>' : ""}
         <input type="file" data-el="subFile" accept=".srt,.vtt,.ass,.ssa,.txt" style="display:none" />
         <div class="hint">轨道状态：${esc(s.sub.track)}</div>
         ${(s.sub.trace || []).length ? `<details class="sub-trace" ${s.sub.isError ? "open" : ""}>
                  <summary>取文件走过的通道（${(s.sub.trace || []).length} 条）</summary>
                  ${(s.sub.trace || []).map((line) => `<div class="hint mono">${esc(line)}</div>`).join("")}
                </details>` : ""}
-        <div class="hint">取不到文件时：点上面的「复制字幕链接」→ 粘到浏览器下载 .srt → 回来点「导入本地字幕」，离线可用。</div>
+        <div class="hint">取不到文件时先点「应用内下载并挂载」：它走壳的原生通道，不受跨域限制，文件会留在应用下载目录里，以后可离线导入。这条也不通，才需要「复制链接」去浏览器下载。</div>
       </div>
 
       <div class="card">
@@ -4412,9 +4603,19 @@ details[open] summary::before{content:"▾ "}
         </button>
         <div class="hint">上次检查：${timeText(s.lastCheck)}</div>
 
-        <div class="field">CORS 中继（可选）</div>
+        <div class="field">CORS 中继（取字幕文件必填）</div>
         <input class="inp" data-el="corsProxy" value="${esc(c.corsProxy)}" placeholder="https://你的中继/?url={url}" spellcheck="false" />
-        <div class="hint">字幕脚本要访问迅雷字幕和 SubtitleCat。如果直连被 CORS 挡住，填一个带 {url} 占位的中继地址，直连失败时会自动改走它。</div>
+        <div class="hint">
+          搜索列表靠内置中继就够了，<b>取字幕文件</b>不行：字幕站回的是
+          <code>application/octet-stream</code>，内置中继只读文本（实测 422）。所以要一个能透传二进制的自建中继。
+        </div>
+        <div class="hint">
+          最快：部署 <code>deploy/cors-relay-worker.js</code>（Cloudflare Worker，免费 3 分钟），
+          填 <code>https://xxx.workers.dev/?url={url}</code>。
+          也可以用 go.x2u.in 这类支持二进制的代理，格式
+          <code>https://go.x2u.in/proxy?email=..&amp;apiKey=..&amp;url={url}</code>。
+          <b>改这里不用重新打包，填完立刻生效。</b>
+        </div>
       </div>
 
       <div class="row">
@@ -4477,6 +4678,9 @@ details[open] summary::before{content:"▾ "}
         case "runMenu":
           this.deps.onRunMenu(id);
           break;
+        case "subTest":
+          this.deps.onTestRelays();
+          break;
         case "pauseAds":
           this.deps.onPauseAdblock();
           break;
@@ -4505,6 +4709,9 @@ details[open] summary::before{content:"▾ "}
           if (input) input.click();
           break;
         }
+        case "subNative":
+          this.deps.onSubNativeSave();
+          break;
         case "subCopyUrl": {
           const url = this.deps.getSnapshot().sub.lastUrl || "";
           if (!url) {
@@ -4945,9 +5152,13 @@ details[open] summary::before{content:"▾ "}
     const direct = find("3 直连");
     const proxy = find("4 中继");
     const builtin = find("5 内置中继");
+    const nativeDl = find("6 壳下载");
     const out = [];
     const ipcAliveDetail = ipcAlive ? ipcAlive.detail : "";
     const builtinOk = !!builtin && builtin.ok;
+    if (nativeDl && nativeDl.ok) {
+      out.push("判定：壳的 download_file 通了 —— 取字幕文件不经过任何中继，其余通道的红格可以忽略。");
+    }
     if (!ipcHttp || /不存在/.test(ipcHttp.detail)) {
       out.push("判定：远程页面里没有 __TAURI_INTERNALS__ —— IPC 管道根本没铺到这一层。");
       out.push(
@@ -5289,10 +5500,10 @@ details[open] summary::before{content:"▾ "}
   }
 
   // src/index.ts
-  var BUILD_TIME = true ? "2026-12-02 16:24:27Z" : "未注入";
+  var BUILD_TIME = true ? "2026-12-04 16:04:41Z" : "未注入";
   var INJECT_AT = Math.round(performance.now());
   var READY_STATE_AT_INJECT = document.readyState;
-  var LOADER_VERSION = "1.1.1";
+  var LOADER_VERSION = "1.1.3";
   var SCRIPTS_KEY = "scripts";
   var BOOT_FLAG = "__PAKE_USERSCRIPT_LOADER__";
   var state = {
@@ -5307,7 +5518,7 @@ details[open] summary::before{content:"▾ "}
     messageError: false,
     diag: [],
     diagBusy: false,
-    sub: { keyword: "", busy: false, hits: [], status: "", isError: false, lastUrl: "", trace: [] },
+    sub: { keyword: "", busy: false, hits: [], status: "", isError: false, lastUrl: "", lastTitle: "", trace: [] },
     startedAt: Date.now()
   };
   var ui = null;
@@ -5346,7 +5557,7 @@ details[open] summary::before{content:"▾ "}
       adblock: adBlockStats(),
       diag: state.diag,
       diagBusy: state.diagBusy,
-      sub: { ...state.sub, track: trackState() },
+      sub: { ...state.sub, track: trackState(), nativeReady: nativeDownloadReady() },
       // 只在本次还没跑过报告时读盘，避免每次 render 都翻 localStorage。
       lastReport: state.diag.length ? "" : loadLastReport()
     };
@@ -5721,6 +5932,7 @@ details[open] summary::before{content:"▾ "}
       state.sub.status = result.message;
       state.sub.isError = !result.ok;
       state.sub.lastUrl = result.ok ? "" : hit.url;
+      state.sub.lastTitle = result.ok ? "" : hit.title;
       state.sub.trace = lastAttachTrace();
       log(result.ok ? "info" : "warn", "subtitle", "直挂 " + hit.title + " · " + result.message);
     } catch (err) {
@@ -5742,6 +5954,40 @@ details[open] summary::before{content:"▾ "}
       log(result.ok ? "info" : "warn", "subtitle", "本地导入 " + name + " · " + result.message);
     } catch (err) {
       state.sub.status = "导入失败：" + describeError(err);
+      state.sub.isError = true;
+    } finally {
+      state.sub.busy = false;
+      ui == null ? void 0 : ui.render();
+    }
+  }
+  async function runSubNativeSave() {
+    const url = state.sub.lastUrl;
+    if (!url || state.sub.busy) return;
+    state.sub.busy = true;
+    state.sub.status = "正在用壳的原生通道下载…";
+    state.sub.isError = false;
+    ui == null ? void 0 : ui.render();
+    try {
+      const dl = await downloadSubtitles(url, { keep: true });
+      const label = state.sub.lastTitle || "在线字幕";
+      if (!dl.ok) {
+        state.sub.status = "应用内下载失败：" + dl.detail;
+        state.sub.isError = true;
+        state.sub.trace = ["壳下载 失败 · " + dl.detail, ...state.sub.trace];
+        log("warn", "subtitle", "应用内下载 " + label + " · " + dl.detail);
+        return;
+      }
+      const result = await attachText(dl.text, label);
+      state.sub.status = result.ok ? result.message + "（已存到应用下载目录，以后可离线导入）" : "文件下好了，但" + result.message;
+      state.sub.isError = !result.ok;
+      state.sub.trace = ["壳下载 OK · " + dl.detail + (dl.path ? " · " + dl.path : ""), ...lastAttachTrace()];
+      if (result.ok) {
+        state.sub.lastUrl = "";
+        state.sub.lastTitle = "";
+      }
+      log("info", "subtitle", "应用内下载 " + label + " · " + result.message);
+    } catch (err) {
+      state.sub.status = "应用内下载崩了：" + describeError(err);
       state.sub.isError = true;
     } finally {
       state.sub.busy = false;
@@ -5793,6 +6039,35 @@ details[open] summary::before{content:"▾ "}
       onSubAttach: (index) => void runSubAttach(index),
       onSubDetach: runSubDetach,
       onSubImport: (text, name) => void runSubImport(text, name),
+      onSubNativeSave: () => void runSubNativeSave(),
+      onTestRelays: () => {
+        void (async () => {
+          const url = state.sub.lastUrl || "";
+          if (!url) {
+            setMessage("先搜一次字幕，或者点一条候选（失败后会记下文件地址）", true);
+            return;
+          }
+          state.sub.busy = true;
+          state.sub.status = "正在并行测所有中继…";
+          ui == null ? void 0 : ui.render();
+          try {
+            const probes = await probeRelays(url, state.config.corsProxy);
+            state.sub.trace = probes.map(
+              (p) => `${p.ok ? "OK  " : "失败"} ${p.label} · ${p.detail}${p.ms ? " · " + p.ms + "ms" : ""}`
+            );
+            const good = probes.filter((p) => p.ok);
+            state.sub.status = good.length ? `有 ${good.length} 条通道能拿到内容：${good.map((p) => p.label).join("、")}` : "全部失败。若显示 HTTP 422 是 content-type 被拒，需要能透传二进制的自建中继";
+            state.sub.isError = !good.length;
+            log(good.length ? "info" : "warn", "subtitle", "中继自检 · " + state.sub.status);
+          } catch (err) {
+            state.sub.status = "自检崩了：" + describeError(err);
+            state.sub.isError = true;
+          } finally {
+            state.sub.busy = false;
+            ui == null ? void 0 : ui.render();
+          }
+        })();
+      },
       onPauseAdblock: () => {
         pauseAdBlock(5 * 60 * 1e3);
         const n = releaseAdLayers();
@@ -5867,6 +6142,19 @@ details[open] summary::before{content:"▾ "}
     api.env = () => environmentReport(diagInput()).join("\n");
     api.logsText = () => exportLogText();
     api.buildTime = BUILD_TIME;
+    api.patchConfig = (patch) => patchConfig(patch);
+    api.testRelays = async (target) => {
+      const url = String(target || state.sub.lastUrl || "").trim();
+      if (!url) {
+        return { error: "先搜一次字幕（会记下文件地址），或直接传一个 .srt 地址" };
+      }
+      const probes = await probeRelays(url, state.config.corsProxy);
+      state.sub.trace = probes.map(
+        (p) => `${p.ok ? "OK  " : "失败"} ${p.label} · ${p.detail}${p.ms ? " · " + p.ms + "ms" : ""}`
+      );
+      ui == null ? void 0 : ui.render();
+      return { target: url, probes };
+    };
     api.subtitles = {
       search: async (keyword) => {
         const word = String(keyword || guessCode(location.href) || "").trim();
@@ -5888,6 +6176,15 @@ details[open] summary::before{content:"▾ "}
         return { ...state.sub, track: trackState() };
       },
       detach: () => runSubDetach(),
+      /**
+       * 应用内下载（走壳的 download_file + fs 读回），不经过任何中继。
+       * 控制台里可直接验：`await __PAKE_USERSCRIPT_LOADER__.subtitles.nativeSave('https://.../x.srt')`
+       */
+      nativeSave: async (url) => {
+        if (url) state.sub.lastUrl = String(url);
+        await runSubNativeSave();
+        return { ...state.sub, track: trackState() };
+      },
       state: () => ({ ...state.sub, track: trackState() }),
       hits: () => state.sub.hits.slice(),
       /** 上一次取字幕文件走过的通道，排查时直接看这个。 */
